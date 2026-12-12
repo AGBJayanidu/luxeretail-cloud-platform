@@ -1,0 +1,7 @@
+target/
+.git/
+.idea/
+*.iml
+*.zip
+deploy/
+README.md
