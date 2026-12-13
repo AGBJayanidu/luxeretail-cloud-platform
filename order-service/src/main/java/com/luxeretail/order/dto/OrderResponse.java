@@ -17,8 +17,7 @@ public record OrderResponse(
         BigDecimal totalPrice,
         OrderStatus status,
         Instant createdAt,
-        Instant updatedAt,
-        boolean stockUpdateUnresolved
+        Instant updatedAt
 
 ) {
 
@@ -33,8 +32,7 @@ public record OrderResponse(
                 order.getTotalPrice(),
                 order.getStatus(),
                 order.getCreatedAt(),
-                order.getUpdatedAt(),
-                order.isStockUpdateUnresolved()
+                order.getUpdatedAt()
         );
     }
 }

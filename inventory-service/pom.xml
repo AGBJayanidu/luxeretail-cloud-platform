@@ -9,10 +9,10 @@
 		<relativePath/> <!-- lookup parent from repository -->
 	</parent>
 	<groupId>com.luxeretail</groupId>
-	<artifactId>order-service</artifactId>
+	<artifactId>inventory-service</artifactId>
 	<version>0.0.1-SNAPSHOT</version>
-	<name>order-service</name>
-	<description>Order service for LuxeRetail</description>
+	<name>inventory-service</name>
+	<description>Inventory service for LuxeRetail</description>
 
 	<properties>
 		<java.version>21</java.version>

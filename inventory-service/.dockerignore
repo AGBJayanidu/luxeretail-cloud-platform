@@ -1,6 +1,6 @@
-target/
-.git/
-.idea/
-*.iml
-*.zip
-deploy/
+# Only the tested executable JAR is needed in the build context.
+**
+!Dockerfile
+!target/
+target/*
+!target/application.jar
