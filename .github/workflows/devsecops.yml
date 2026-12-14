@@ -24,7 +24,7 @@ jobs:
   build-and-analyze:
     name: Build, Test and Analyze
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     if: github.ref == 'refs/heads/main'
 
     steps:
@@ -176,3 +176,160 @@ jobs:
       - name: Confirm ECR publishing
         run: |
           echo "Both security-scanned images were published successfully."
+
+      - name: Deploy microservices to Elastic Beanstalk
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: ap-southeast-2
+          AWS_DEFAULT_REGION: ap-southeast-2
+          AWS_ACCOUNT_ID: "063330696527"
+          AWS_PAGER: ""
+          EB_APPLICATION: LuxeRetail-FlashSale
+          EB_BUCKET: elasticbeanstalk-ap-southeast-2-063330696527
+          IMAGE_TAG: ${{ steps.publish-images.outputs.image_tag }}
+          INVENTORY_IMAGE: ${{ steps.publish-images.outputs.inventory_image }}
+          ORDER_IMAGE: ${{ steps.publish-images.outputs.order_image }}
+
+        run: |
+          set -euo pipefail
+
+          ACCOUNT=$(aws sts get-caller-identity \
+            --query Account --output text)
+
+          if [ "$ACCOUNT" != "$AWS_ACCOUNT_ID" ]; then
+            echo "ERROR: Unexpected AWS account."
+            exit 1
+          fi
+
+          # Check both environments before deploying.
+          for SERVICE in inventory order; do
+            ENVIRONMENT="luxeretail-${SERVICE}-env"
+
+            STATE=$(aws elasticbeanstalk describe-environments \
+              --application-name "$EB_APPLICATION" \
+              --environment-names "$ENVIRONMENT" \
+              --query 'Environments[0]' \
+              --output json)
+
+            if ! jq -e '.Status == "Ready" and .Health == "Green" and .HealthStatus == "Ok"' \
+              <<< "$STATE" > /dev/null; then
+              echo "ERROR: $ENVIRONMENT is not ready and healthy."
+              exit 1
+            fi
+          done
+
+          BUILD_DIR=$(mktemp -d)
+          trap 'rm -rf "$BUILD_DIR"' EXIT
+
+          # Prepare and register both application versions.
+          for SERVICE in inventory order; do
+
+            if [ "$SERVICE" = "inventory" ]; then
+              IMAGE="$INVENTORY_IMAGE"
+              PORT="8080"
+            else
+              IMAGE="$ORDER_IMAGE"
+              PORT="8082"
+            fi
+
+            test -n "$IMAGE"
+            test -n "$IMAGE_TAG"
+
+            VERSION="${SERVICE}-${IMAGE_TAG}"
+            S3_KEY="ci-deployments/${SERVICE}/${VERSION}.zip"
+
+            mkdir -p "$BUILD_DIR/$SERVICE"
+
+            jq -n \
+              --arg image "$IMAGE" \
+              --arg port "$PORT" \
+              '{
+                AWSEBDockerrunVersion: "1",
+                Image: {
+                  Name: $image,
+                  Update: "true"
+                },
+                Ports: [
+                  {
+                    ContainerPort: $port
+                  }
+                ]
+              }' > "$BUILD_DIR/$SERVICE/Dockerrun.aws.json"
+
+            zip -j "$BUILD_DIR/$VERSION.zip" \
+              "$BUILD_DIR/$SERVICE/Dockerrun.aws.json"
+
+            aws s3 cp "$BUILD_DIR/$VERSION.zip" \
+              "s3://$EB_BUCKET/$S3_KEY"
+
+            aws elasticbeanstalk create-application-version \
+              --application-name "$EB_APPLICATION" \
+              --version-label "$VERSION" \
+              --source-bundle "S3Bucket=$EB_BUCKET,S3Key=$S3_KEY" \
+              --query 'ApplicationVersion.VersionLabel' \
+              --output text
+
+          done
+
+          # Deploy Inventory first, then Order.
+          for SERVICE in inventory order; do
+
+            ENVIRONMENT="luxeretail-${SERVICE}-env"
+            VERSION="${SERVICE}-${IMAGE_TAG}"
+
+            echo "Deploying $VERSION to $ENVIRONMENT"
+
+            aws elasticbeanstalk update-environment \
+              --environment-name "$ENVIRONMENT" \
+              --version-label "$VERSION" \
+              --query '{Environment:EnvironmentName,Version:VersionLabel,Status:Status}' \
+              --output table
+
+            DEPLOYED=false
+
+            # Allow up to approximately 20 minutes per environment.
+            for ATTEMPT in {1..60}; do
+
+              STATE=$(aws elasticbeanstalk describe-environments \
+                --application-name "$EB_APPLICATION" \
+                --environment-names "$ENVIRONMENT" \
+                --query 'Environments[0]' \
+                --output json)
+
+              echo "$STATE" | jq \
+                '{VersionLabel, Status, Health, HealthStatus}'
+
+              if jq -e --arg version "$VERSION" \
+                '.VersionLabel == $version
+                 and .Status == "Ready"
+                 and .Health == "Green"
+                 and .HealthStatus == "Ok"' \
+                <<< "$STATE" > /dev/null; then
+
+                DEPLOYED=true
+                break
+              fi
+
+              sleep 20
+            done
+
+            if [ "$DEPLOYED" != "true" ]; then
+              echo "ERROR: Deployment verification failed for $ENVIRONMENT"
+
+              aws elasticbeanstalk describe-events \
+                --environment-name "$ENVIRONMENT" \
+                --max-items 10 \
+                --output table || true
+
+              exit 1
+            fi
+
+            echo "Successfully deployed: $VERSION"
+
+          done
+
+      - name: Confirm Elastic Beanstalk deployments
+        run: |
+          echo "Both microservices were successfully deployed."
+          echo "Both environments are Ready, Green and Ok."
