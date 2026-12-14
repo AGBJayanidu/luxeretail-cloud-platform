@@ -25,6 +25,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.*;
 
 @SpringBootTest(properties = {
@@ -180,5 +182,49 @@ class OrderServiceTest {
         Order stored = orders.findById(id).orElseThrow();
         assertEquals(OrderStatus.CONFIRMED, stored.getStatus());
         assertTrue(stored.isCancellationClaimed());
+    }
+
+    @Test
+    void rejectsOrderTotalExceedingSupportedAmount() {
+        when(inventory.getPrice(1L))
+                .thenReturn(new BigDecimal("99999999.99"));
+
+        when(inventory.getStock(1L))
+                .thenReturn(new Stock(7L, 2_000_000_000));
+
+        CreateOrderRequest largeOrder = new CreateOrderRequest(
+                1L, "Test Customer", 2_000_000_000);
+
+        ResponseStatusException error = assertThrows(
+                ResponseStatusException.class,
+                () -> service.createOrder(largeOrder));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        assertEquals(0, orders.count());
+
+        verify(inventory, never())
+                .updateQuantity(anyLong(), anyInt());
+    }
+
+    @Test
+    void rejectsStockRestorationOverflow() {
+        UUID id = confirmedOrder();
+
+        when(inventory.getStock(1L))
+                .thenReturn(new Stock(7L, Integer.MAX_VALUE));
+
+        ResponseStatusException error = assertThrows(
+                ResponseStatusException.class,
+                () -> service.cancelOrder(id));
+
+        assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
+
+        Order stored = orders.findById(id).orElseThrow();
+
+        assertEquals(OrderStatus.CONFIRMED, stored.getStatus());
+        assertFalse(stored.isCancellationClaimed());
+
+        verify(inventory, never())
+                .updateQuantity(anyLong(), anyInt());
     }
 }
