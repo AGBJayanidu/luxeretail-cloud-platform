@@ -1,5 +1,11 @@
-# syntax=docker/dockerfile:1
+
 FROM eclipse-temurin:21-jre
+
+# Update operating system packages to address security vulnerabilities.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 # Public AWS RDS CA certificates, not credentials.
