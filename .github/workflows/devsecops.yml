@@ -131,3 +131,48 @@ jobs:
       - name: Confirm container security checks
         run: |
           echo "Both Docker images passed Trivy security checks."
+
+      - name: Authenticate and publish images to Amazon ECR
+        id: publish-images
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: ap-southeast-2
+          AWS_DEFAULT_REGION: ap-southeast-2
+          AWS_ACCOUNT_ID: "063330696527"
+          AWS_PAGER: ""
+        run: |
+          set -euo pipefail
+
+          ACCOUNT=$(aws sts get-caller-identity \
+            --query Account --output text)
+
+          if [ "$ACCOUNT" != "$AWS_ACCOUNT_ID" ]; then
+            echo "ERROR: Unexpected AWS account."
+            exit 1
+          fi
+
+          ECR_REGISTRY="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+          IMAGE_TAG="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+          trap 'docker logout "$ECR_REGISTRY" >/dev/null 2>&1 || true' EXIT
+
+          aws ecr get-login-password --region "$AWS_REGION" | \
+            docker login --username AWS --password-stdin "$ECR_REGISTRY"
+
+          for SERVICE in inventory order; do
+            REPOSITORY="luxeretail-${SERVICE}-service"
+            IMAGE_URI="$ECR_REGISTRY/$REPOSITORY:$IMAGE_TAG"
+
+            docker tag "$REPOSITORY:$GITHUB_SHA" "$IMAGE_URI"
+            docker push "$IMAGE_URI"
+
+            echo "${SERVICE}_image=$IMAGE_URI" >> "$GITHUB_OUTPUT"
+            echo "Published: $IMAGE_URI"
+          done
+
+          echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Confirm ECR publishing
+        run: |
+          echo "Both security-scanned images were published successfully."
