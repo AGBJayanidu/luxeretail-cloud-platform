@@ -1,3 +1,4 @@
+
 package com.luxeretail.inventory.controller;
 
 import java.util.List;
@@ -13,6 +14,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.luxeretail.inventory.dto.StockRequest;
 import com.luxeretail.inventory.model.Stock;
 import com.luxeretail.inventory.service.StockService;
 
@@ -39,18 +41,32 @@ public class StockController {
     }
 
     @GetMapping("/product/{productId}")
-    public Stock getStockByProductId(@PathVariable Long productId) {
+    public Stock getStockByProductId(
+            @PathVariable Long productId) {
+
         return stockService.getStockByProductId(productId);
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public Stock createStock(@Valid @RequestBody Stock stock) {
+    public Stock createStock(
+            @Valid @RequestBody StockRequest request) {
+
+        Stock stock = new Stock();
+        stock.setProductId(request.productId());
+        stock.setQuantity(request.quantity());
+
         return stockService.createStock(stock);
     }
 
     @PutMapping("/{id}")
-    public Stock updateStock(@PathVariable Long id, @Valid @RequestBody Stock stock) {
+    public Stock updateStock(
+            @PathVariable Long id,
+            @Valid @RequestBody StockRequest request) {
+
+        Stock stock = new Stock();
+        stock.setQuantity(request.quantity());
+
         return stockService.updateStock(id, stock);
     }
 

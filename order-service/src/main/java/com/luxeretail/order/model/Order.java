@@ -40,22 +40,21 @@ public class Order {
     @Column(nullable = false)
     private Instant updatedAt;
 
-    @Column(name = "stock_update_unresolved")
-    private Boolean stockUpdateUnresolved = false;
-
-    @Version
-    private Long version;
+    @Column(nullable = false)
+    private boolean cancellationClaimed;
 
     protected Order() {
     }
 
     public Order(Long productId, String customerName,
-                 Integer quantity) {
+                 Integer quantity, BigDecimal unitPrice) {
 
         this.productId = productId;
         this.customerName = customerName;
         this.quantity = quantity;
-        this.status = OrderStatus.PENDING;
+        this.unitPrice = unitPrice;
+        this.totalPrice = unitPrice.multiply(BigDecimal.valueOf(quantity));
+        this.status = OrderStatus.CONFIRMED;
     }
 
     @PrePersist
@@ -70,54 +69,22 @@ public class Order {
         this.updatedAt = Instant.now();
     }
 
-    public void confirm(BigDecimal unitPrice) {
-
-        if (this.status != OrderStatus.PENDING) {
-            throw new IllegalStateException(
-                    "Only pending orders can be confirmed");
-        }
-
-        if (unitPrice == null || unitPrice.signum() < 0) {
-            throw new IllegalArgumentException(
-                    "Invalid unit price");
-        }
-
-        this.unitPrice = unitPrice;
-        this.totalPrice = unitPrice.multiply(
-                BigDecimal.valueOf(this.quantity));
-
-        this.status = OrderStatus.CONFIRMED;
+    public boolean isCancellationClaimed() {
+        return cancellationClaimed;
     }
 
-    public void fail() {
-
-        if (this.status != OrderStatus.PENDING) {
-            throw new IllegalStateException(
-                    "Only pending orders can be marked as failed");
-        }
-
-        this.status = OrderStatus.FAILED;
+    public void claimCancellation() {
+        cancellationClaimed = true;
     }
 
-    public void requestCancellation() {
-
-    if (this.status != OrderStatus.CONFIRMED) {
-        throw new IllegalStateException(
-                "Only confirmed orders can be cancelled");
+    public void clearCancellationClaim() {
+        cancellationClaimed = false;
     }
 
-    this.status = OrderStatus.CANCEL_PENDING;
-}
-
-public void cancel() {
-
-    if (this.status != OrderStatus.CANCEL_PENDING) {
-        throw new IllegalStateException(
-                "Cancellation has not been requested");
+    public void cancel() {
+        status = OrderStatus.CANCELLED;
+        cancellationClaimed = false;
     }
-
-    this.status = OrderStatus.CANCELLED;
-}
 
     public UUID getId() {
         return id;
@@ -155,19 +122,4 @@ public void cancel() {
         return updatedAt;
     }
 
-    public Long getVersion() {
-        return version;
-    }
-
-    public boolean isStockUpdateUnresolved() {
-    return Boolean.TRUE.equals(stockUpdateUnresolved);
-}
-
-public void beginStockUpdate() {
-    this.stockUpdateUnresolved = true;
-}
-
-public void finishStockUpdate() {
-    this.stockUpdateUnresolved = false;
-}
 }
