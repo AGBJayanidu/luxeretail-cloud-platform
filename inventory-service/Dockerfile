@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:21-jre-noble
 
 # Update operating system packages to address security vulnerabilities.
 RUN apt-get update \
