@@ -11,3 +11,39 @@ deploy/
 
 .DS_Store
 *.log
+
+# Local environment files and shareable templates
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+!.env.*.example
+!.env.*.sample
+!.env.*.template
+
+# Local private keys and keystores
+*.pem
+*.key
+*.ppk
+*.p12
+*.pfx
+id_dsa
+id_ecdsa
+id_ecdsa_sk
+id_ed25519
+id_ed25519_sk
+id_rsa
+
+# Local AWS configuration and credentials
+.aws/
+credentials
+aws-credentials
+aws-credentials.*
+.aws-credentials*
+aws_credentials
+aws_credentials.*
+*_accessKeys.csv
+rootkey.csv
+!aws-credentials.example
+!aws_credentials.example

@@ -1,3 +1,4 @@
+
 package com.luxeretail.inventory.controller;
 
 import java.util.List;
@@ -13,6 +14,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.luxeretail.inventory.dto.ProductRequest;
 import com.luxeretail.inventory.model.Product;
 import com.luxeretail.inventory.service.ProductService;
 
@@ -40,18 +42,35 @@ public class ProductController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public Product createProduct(@Valid @RequestBody Product product) {
-        return productService.createProduct(product);
+    public Product createProduct(
+            @Valid @RequestBody ProductRequest request) {
+
+        return productService.createProduct(toProduct(request));
     }
 
     @PutMapping("/{id}")
-    public Product updateProduct(@PathVariable Long id, @Valid @RequestBody Product product) {
-        return productService.updateProduct(id, product);
+    public Product updateProduct(
+            @PathVariable Long id,
+            @Valid @RequestBody ProductRequest request) {
+
+        return productService.updateProduct(id, toProduct(request));
     }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteProduct(@PathVariable Long id) {
         productService.deleteProduct(id);
+    }
+
+    private Product toProduct(ProductRequest request) {
+        Product product = new Product();
+
+        product.setSku(request.sku());
+        product.setName(request.name());
+        product.setDescription(request.description());
+        product.setCategory(request.category());
+        product.setPrice(request.price());
+
+        return product;
     }
 }

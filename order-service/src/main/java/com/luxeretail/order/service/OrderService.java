@@ -1,305 +1,99 @@
 package com.luxeretail.order.service;
 
 import com.luxeretail.order.client.InventoryClient;
+import com.luxeretail.order.client.InventoryClient.Stock;
 import com.luxeretail.order.dto.CreateOrderRequest;
 import com.luxeretail.order.dto.OrderResponse;
-import com.luxeretail.order.dto.StockReservationResponse;
 import com.luxeretail.order.enums.OrderStatus;
-import com.luxeretail.order.exception.InventoryConflictException;
-import com.luxeretail.order.exception.InventoryServiceException;
-import com.luxeretail.order.exception.InvalidOrderStateException;
-import com.luxeretail.order.exception.OrderNotFoundException;
-import com.luxeretail.order.exception.ProductNotFoundException;
 import com.luxeretail.order.exception.StockUpdateUncertainException;
 import com.luxeretail.order.model.Order;
 import com.luxeretail.order.repository.OrderRepository;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
-import java.util.function.Consumer;
 
 @Service
 public class OrderService {
+    private final OrderRepository orders;
+    private final InventoryClient inventory;
+    private final TransactionTemplate transaction;
 
-    private static final Logger logger =
-            LoggerFactory.getLogger(OrderService.class);
-
-    private final OrderRepository orderRepository;
-    private final InventoryClient inventoryClient;
-    private final TransactionTemplate transactionTemplate;
-
-    public OrderService(
-            OrderRepository orderRepository,
-            InventoryClient inventoryClient,
-            PlatformTransactionManager transactionManager) {
-
-        this.orderRepository = orderRepository;
-        this.inventoryClient = inventoryClient;
-
-        this.transactionTemplate =
-                new TransactionTemplate(transactionManager);
+    public OrderService(OrderRepository orders, InventoryClient inventory, TransactionTemplate transaction) {
+        this.orders = orders;
+        this.inventory = inventory;
+        this.transaction = transaction;
     }
 
-    private record StockUpdateClaim(
-            Order order,
-            boolean acquired
-    ) {
-    }
-
-    // Create a new order
-
-    public OrderResponse createOrder(
-            CreateOrderRequest request) {
-
-        Order order = new Order(
-                request.productId(),
-                request.customerName(),
-                request.quantity()
-        );
-
-        Order savedOrder =
-                orderRepository.saveAndFlush(order);
-
-        return retryOrder(savedOrder.getId());
-    }
-
-    // Process or retry an existing pending order
-
-    public synchronized OrderResponse retryOrder(UUID orderId) {
-
-        StockUpdateClaim claim = claimStockUpdate(
-                orderId, false);
-
-        if (!claim.acquired()) {
-            return OrderResponse.from(claim.order());
+    public OrderResponse createOrder(CreateOrderRequest request) {
+        BigDecimal price = inventory.getPrice(request.productId());
+        Stock stock = inventory.getStock(request.productId());
+        if (stock.quantity() < request.quantity()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Insufficient stock");
         }
-
-        Order order = claim.order();
-
-        StockReservationResponse reservation;
-
-        try {
-
-            reservation = inventoryClient.reserveStock(
-                    order.getId(),
-                    order.getProductId(),
-                    order.getQuantity()
-            );
-
-        } catch (StockUpdateUncertainException ex) {
-
-            logger.warn(
-                    "Stock deduction requires verification for order {}",
-                    orderId, ex);
-
-            return getOrderById(orderId);
-
-        } catch (InventoryConflictException |
-                 ProductNotFoundException ex) {
-
-            logger.warn(
-                    "Order {} rejected: {}",
-                    orderId, ex.getMessage());
-
-            Order failedOrder = updateOrder(
-                    orderId,
-                    current -> {
-                        current.fail();
-                        current.finishStockUpdate();
-                    }
-            );
-
-            return OrderResponse.from(failedOrder);
-
-        } catch (InventoryServiceException ex) {
-
-            logger.warn(
-                    "Inventory lookup failed for order {}",
-                    orderId, ex);
-
-            Order pendingOrder = updateOrder(
-                    orderId,
-                    Order::finishStockUpdate
-            );
-
-            return OrderResponse.from(pendingOrder);
+        Order order = new Order(request.productId(), request.customerName(), request.quantity(), price);
+        if (order.getTotalPrice().precision() - order.getTotalPrice().scale() > 17) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Order total exceeds the supported amount");
         }
-
-        Order confirmedOrder = updateOrder(
-                orderId,
-                current -> {
-                    current.confirm(reservation.unitPrice());
-                    current.finishStockUpdate();
-                }
-        );
-
-        logger.info("Order {} confirmed", orderId);
-
-        return OrderResponse.from(confirmedOrder);
+        inventory.updateQuantity(stock.id(), stock.quantity() - request.quantity());
+        return OrderResponse.from(orders.saveAndFlush(order));
     }
-
-    // Retrieve all orders
 
     public List<OrderResponse> getAllOrders() {
-
-        return orderRepository.findAll()
-                .stream()
-                .map(OrderResponse::from)
-                .toList();
+        return orders.findAll().stream().map(OrderResponse::from).toList();
     }
 
-    // Retrieve a specific order
-
-    public OrderResponse getOrderById(UUID orderId) {
-
-        return OrderResponse.from(findOrder(orderId));
+    public OrderResponse getOrderById(UUID id) {
+        return OrderResponse.from(orders.findById(id).orElseThrow(OrderService::orderNotFound));
     }
 
-    // Cancel an order
-
-    public synchronized OrderResponse cancelOrder(UUID orderId) {
-
-        StockUpdateClaim claim = claimStockUpdate(
-                orderId, true);
-
-        if (!claim.acquired()) {
-            return OrderResponse.from(claim.order());
+    public OrderResponse cancelOrder(UUID id) {
+        Order order = transaction.execute(tx -> {
+            Order current = lockedOrder(id);
+            if (current.getStatus() == OrderStatus.CONFIRMED) {
+                if (current.isCancellationClaimed()) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Cancellation already claimed");
+                }
+                current.claimCancellation();
+            }
+            return current;
+        });
+        if (order.getStatus() == OrderStatus.CANCELLED) {
+            return OrderResponse.from(order);
         }
-
-        Order order = claim.order();
 
         try {
-
-            inventoryClient.releaseStock(
-                    order.getId(),
-                    order.getProductId(),
-                    order.getQuantity()
-            );
-
+            Stock stock = inventory.getStock(order.getProductId());
+            long restored = (long) stock.quantity() + order.getQuantity();
+            if (restored > Integer.MAX_VALUE) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Restored stock exceeds the supported quantity");
+            }
+            inventory.updateQuantity(stock.id(), (int) restored);
         } catch (StockUpdateUncertainException ex) {
-
-            logger.warn(
-                    "Stock restoration requires verification for order {}",
-                    orderId, ex);
-
-            return getOrderById(orderId);
-
-        } catch (InventoryServiceException |
-                 ProductNotFoundException ex) {
-
-            logger.warn(
-                    "Unable to retrieve stock for cancellation {}",
-                    orderId, ex);
-
-            Order pendingCancellation = updateOrder(
-                    orderId,
-                    Order::finishStockUpdate
-            );
-
-            return OrderResponse.from(pendingCancellation);
+            // Inventory may have applied the restoration. Keep the committed claim.
+            throw ex;
+        } catch (ResponseStatusException ex) {
+            transaction.executeWithoutResult(tx -> lockedOrder(id).clearCancellationClaim());
+            throw ex;
         }
 
-        Order cancelledOrder = updateOrder(
-                orderId,
-                current -> {
-                    current.cancel();
-                    current.finishStockUpdate();
-                }
-        );
-
-        logger.info("Order {} cancelled", orderId);
-
-        return OrderResponse.from(cancelledOrder);
-    }
-
-    // Claim an order before contacting Inventory Service
-
-    private StockUpdateClaim claimStockUpdate(
-            UUID orderId,
-            boolean cancellation) {
-
-        return transactionTemplate.execute(transaction -> {
-
-            Order order = orderRepository
-                    .findByIdForUpdate(orderId)
-                    .orElseThrow(() ->
-                            new OrderNotFoundException(
-                                    "Order not found: " + orderId));
-
-            if (cancellation) {
-
-                if (order.getStatus() == OrderStatus.CANCELLED) {
-                    return new StockUpdateClaim(order, false);
-                }
-
-                if (order.getStatus() != OrderStatus.CONFIRMED
-                        && order.getStatus()
-                        != OrderStatus.CANCEL_PENDING) {
-
-                    throw new InvalidOrderStateException(
-                            "Order cannot be cancelled in "
-                                    + order.getStatus()
-                                    + " status");
-                }
-
-            } else if (order.getStatus() != OrderStatus.PENDING) {
-
-                return new StockUpdateClaim(order, false);
-            }
-
-            if (order.isStockUpdateUnresolved()) {
-                return new StockUpdateClaim(order, false);
-            }
-
-            if (cancellation
-                    && order.getStatus() == OrderStatus.CONFIRMED) {
-
-                order.requestCancellation();
-            }
-
-            order.beginStockUpdate();
-
-            Order savedOrder =
-                    orderRepository.saveAndFlush(order);
-
-            return new StockUpdateClaim(savedOrder, true);
+        Order cancelled = transaction.execute(tx -> {
+            Order current = lockedOrder(id);
+            current.cancel();
+            return current;
         });
+        return OrderResponse.from(cancelled);
     }
 
-    // Find an existing order
-
-    private Order findOrder(UUID orderId) {
-
-        return orderRepository.findById(orderId)
-                .orElseThrow(() ->
-                        new OrderNotFoundException(
-                                "Order not found: " + orderId));
+    private Order lockedOrder(UUID id) {
+        return orders.findByIdForUpdate(id).orElseThrow(OrderService::orderNotFound);
     }
 
-    // Execute a short database transaction
-
-    private Order updateOrder(
-            UUID orderId,
-            Consumer<Order> action) {
-
-        return transactionTemplate.execute(transaction -> {
-
-            Order order = orderRepository
-                    .findByIdForUpdate(orderId)
-                    .orElseThrow(() ->
-                            new OrderNotFoundException(
-                                    "Order not found: " + orderId));
-
-            action.accept(order);
-
-            return orderRepository.saveAndFlush(order);
-        });
+    private static ResponseStatusException orderNotFound() {
+        return new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found");
     }
 }

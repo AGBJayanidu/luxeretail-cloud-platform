@@ -1,10 +1,10 @@
 package com.luxeretail.order.exception;
 
-public class StockUpdateUncertainException
-        extends InventoryServiceException {
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
-    public StockUpdateUncertainException(
-            String message, Throwable cause) {
-        super(message, cause);
+public class StockUpdateUncertainException extends ResponseStatusException {
+    public StockUpdateUncertainException(Throwable cause) {
+        super(HttpStatus.SERVICE_UNAVAILABLE, "Inventory stock update could not be confirmed", cause);
     }
 }
